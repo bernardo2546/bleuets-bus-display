@@ -14,14 +14,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: pip install platformio "esptool<5"
+      - run: pip install platformio "click<8.2"
       - run: pio run
       - name: Merge into one flashable image
         run: |
           B=.pio/build/waveshare-s3-lcd35
-          BOOT=$(ls ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin)
+          BOOT=$(find ~/.platformio/packages -name boot_app0.bin | head -1)
           mkdir -p site
-          esptool.py --chip esp32s3 merge_bin -o site/firmware.bin --flash_mode dio --flash_size 16MB \
+          python -m venv /tmp/et && /tmp/et/bin/pip install -q esptool
+          /tmp/et/bin/esptool --chip esp32s3 merge-bin -o site/firmware.bin --flash-mode dio --flash-size 16MB \
             0x0 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 $BOOT 0x10000 $B/firmware.bin
           cp -r web/* site/
       - uses: actions/upload-pages-artifact@v3
