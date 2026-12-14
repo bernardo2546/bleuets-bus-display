@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#121016">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Bus at Bleuets</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE calm, glanceable, from across a room
+   IDEA a bus-stop departure sign at night
+   PICTURE one huge countdown number, coloured by urgency
+   COLOUR near-black ground, VDL magenta line badge, green/amber/red state
+   LAYOUT big number on top, short list of next buses below */
+:root{--bg:#121016;--panel:#1d1a23;--ink:#f4f1f7;--dim:#9a94a6;--line:#E2007A;--ok:#3ddc84;--warn:#ffb020;--bad:#ff4d5e}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.4 Inter,system-ui,sans-serif;display:flex;flex-direction:column;overflow-x:clip}
+.num{font-family:"Barlow Condensed",system-ui,sans-serif;font-weight:700;font-variant-numeric:tabular-nums}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px max(4vw,16px)}
+header h1{margin:0;font-size:clamp(18px,3vw,26px);font-weight:600}
+header h1 small{color:var(--dim);font-weight:400}
+.clock{font-size:clamp(26px,5vw,44px);color:var(--dim)}
+main{flex:1;display:grid;grid-template-rows:auto auto;align-content:center;gap:clamp(16px,3vh,32px);padding:0 max(4vw,16px) 16px}
+.hero{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:clamp(16px,4vw,48px)}
+.badge{display:inline-grid;place-items:center;background:var(--line);color:#fff;border-radius:999px;font-family:"Barlow Condensed",sans-serif;font-weight:700;line-height:1}
+.hero .badge{width:clamp(90px,18vw,180px);height:clamp(90px,18vw,180px);font-size:clamp(52px,11vw,110px)}
+.big{font-size:clamp(120px,32vw,340px);line-height:.85;letter-spacing:-.02em;color:var(--ok);transition:color .4s}
+.big small{font-size:.28em;letter-spacing:0;color:var(--ink);margin-left:.15em}
+.big.warn{color:var(--warn)}.big.bad{color:var(--bad)}
+.sub{font-size:clamp(18px,3.2vw,30px);margin-top:6px}
+.sub .tag{font-size:.7em;padding:2px 10px;border-radius:999px;background:var(--panel);color:var(--dim);margin-left:8px;white-space:nowrap}
+.sub .tag.late{color:var(--warn)}.sub .tag.early{color:#7cc4ff}.sub .tag.live{color:var(--ok)}
+ul{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:16px;background:var(--panel);border-radius:14px;padding:10px 18px;font-size:clamp(18px,3vw,28px)}
+li .badge{width:1.9em;height:1.9em;font-size:1em}
+li .dir{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+li .t{font-size:1.5em;text-align:right;white-space:nowrap}
+li .t small{font-size:.5em;color:var(--dim);margin-left:4px}
+li.cx{opacity:.5;text-decoration:line-through}
+.msg{color:var(--dim);font-size:clamp(18px,3vw,26px);text-align:center;padding:24px}
+footer{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding:10px max(4vw,16px);color:var(--dim);font-size:14px}
+button,select,input{font:inherit;font-size:16px;color:var(--ink);background:var(--panel);border:1px solid #3a3443;border-radius:10px;min-height:44px;padding:0 14px}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--line);outline-offset:2px}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+dialog{background:var(--panel);color:var(--ink);border:0;border-radius:16px;padding:24px;max-width:min(520px,92vw)}
+dialog::backdrop{background:#000a}
+dialog label{display:block;margin:14px 0 4px;color:var(--dim);font-size:14px}
+dialog input,dialog select{width:100%}
+dialog p{margin:0 0 8px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--ok);margin-right:6px}
+.dot.off{background:var(--bad)}
+@media(max-width:600px){.hero{grid-template-columns:1fr;justify-items:start}}
+@media(max-height:420px){ul{display:none}header{padding-block:6px}footer{display:none}}
+@media(prefers-reduced-motion:reduce){.big{transition:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Bleuets <small>· quai 1 · to Kirchberg</small></h1>
+  <div class="clock num" id="clock">--:--</div>
+</header>
+<main id="main"><div class="msg">Loading departures…</div></main>
+<footer>
+  <span id="status"><span class="dot off"></span>Not connected yet</span>
+  <span class="btns">
+    <button id="awake" type="button">Keep screen on</button>
+    <button id="full" type="button">Full screen</button>
+    <button id="cfg" type="button">Settings</button>
+  </span>
+</footer>
+
+<dialog id="dlg">
+  <form id="form" method="dialog">
+    <p><strong>Settings</strong></p>
+    <p style="color:var(--dim);font-size:14px">Saved on this device only.</p>
+    <label for="key">mobiliteit.lu API key</label>
+    <input id="key" autocomplete="off" spellcheck="false" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
+    <label for="quai">Platform</label>
+    <select id="quai"><option value="1">Quai 1 (towards Kirchberg)</option><option value="2">Quai 2 (towards Merl / centre)</option><option value="">Both</option></select>
+    <label for="lines">Only these lines (comma separated, empty = all)</label>
+    <input id="lines" placeholder="e.g. 12">
+    <label for="walk">Minutes she needs to walk to the stop</label>
+    <input id="walk" type="number" min="0" max="30" inputmode="numeric">
+    <div class="btns" style="margin-top:20px;justify-content:flex-end">
+      <button value="cancel" type="button" id="cancel">Cancel</button>
+      <button value="save" id="save" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+{
+const STOP_ID = '300082001'; // Weimershof, Bleuets (both quais) in the mobiliteit.lu HAFAS API
+const API = 'https://cdt.hafas.de/opendata/apiserver/departureBoard';
+const REFRESH_MS = 30000;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('bleuets.' + k); return v === null ? d : v; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('bleuets.' + k, v); } catch {} }
+};
+// A key can also be passed once in the address: page.html#key=XXXX (then it is saved and removed from the address).
+const hk = new URLSearchParams(location.hash.slice(1)).get('key');
+if (hk) { store.set('key', hk.trim()); history.replaceState(null, '', location.pathname + location.search); }
+
+let cfg = {};
+const loadCfg = () => cfg = {
+  key: store.get('key', ''), quai: store.get('quai', '1'),
+  lines: store.get('lines', '').split(',').map(s => s.trim()).filter(Boolean),
+  walk: Math.max(0, parseInt(store.get('walk', '2'), 10) || 0)
+};
+loadCfg();
+
+let deps = [], lastOk = 0, lastErr = '';
+
+const toDate = (d, t) => { const [y, m, dd] = d.split('-').map(Number); const [h, mi, s] = t.split(':').map(Number); return new Date(y, m - 1, dd, h, mi, s || 0); };
+
+async function fetchDeps() {
+  if (!cfg.key) { lastErr = 'nokey'; render(); return; }
+  const u = `${API}?accessId=${encodeURIComponent(cfg.key)}&format=json&id=${STOP_ID}&duration=120&maxJourneys=40`;
+  try {
+    const r = await fetch(u, { cache: 'no-store' });
+    const j = await r.json();
+    if (j.errorCode) throw new Error(j.errorText || j.errorCode);
+    deps = (j.Departure || []).map(d => {
+      const plan = toDate(d.date, d.time);
+      const live = d.rtTime ? toDate(d.rtDate || d.date, d.rtTime) : null;
+      return {
+        line: d.ProductAtStop?.displayNumber || d.ProductAtStop?.line || d.name,
+        dir: d.direction, quai: d.rtPlatform?.text || d.platform?.text || d.rtTrack || d.track || '',
+        plan, live, when: live || plan, delay: live ? Math.round((live - plan) / 60000) : 0,
+        cancelled: d.cancelled === true || d.reachable === false
+      };
+    });
+    lastOk = Date.now(); lastErr = '';
+  } catch (e) { lastErr = String(e.message || e); }
+  render();
+}
+
+const pick = () => {
+  const now = Date.now();
+  return deps.filter(d => (!cfg.quai || d.quai === cfg.quai) && (!cfg.lines.length || cfg.lines.includes(String(d.line))) && d.when - now > -45000)
+             .sort((a, b) => a.when - b.when);
+};
+const mins = d => Math.max(0, Math.floor((d.when - Date.now()) / 60000));
+const hhmm = dt => dt.toLocaleTimeString('fr-LU', { hour: '2-digit', minute: '2-digit' });
+
+function render() {
+  const now = new Date();
+  $('clock').textContent = hhmm(now);
+  const st = $('status');
+  if (lastErr === 'nokey') { $('main').innerHTML = '<div class="msg">Open Settings and paste the mobiliteit.lu API key.</div>'; st.innerHTML = '<span class="dot off"></span>No API key'; return; }
+  const age = lastOk ? Math.round((Date.now() - lastOk) / 1000) : null;
+  st.innerHTML = lastErr
+    ? `<span class="dot off"></span>Can't reach live data (${esc(lastErr)})${age !== null ? `, showing data from ${Math.round(age / 60)} min ago` : ''}`
+    : (lastOk ? `<span class="dot"></span>Live · updated ${age < 60 ? age + ' s' : Math.round(age / 60) + ' min'} ago` : '<span class="dot off"></span>Connecting…');
+  if (!lastOk) { if (lastErr) $('main').innerHTML = `<div class="msg">Can't load departures: ${esc(lastErr)}</div>`; return; }
+
+  const list = pick().filter(d => !d.cancelled);
+  const all = pick().slice(0, 6);
+  if (!list.length) { $('main').innerHTML = '<div class="msg">No buses in the next 2 hours.</div>'; return; }
+  const n = list[0], m = mins(n), leave = m - cfg.walk;
+  const cls = cfg.walk ? (leave <= 0 ? 'bad' : leave <= 3 ? 'warn' : '') : (m <= 1 ? 'bad' : m <= 4 ? 'warn' : '');
+  const tag = n.live ? (n.delay > 0 ? `<span class="tag late">${n.delay} min late</span>` : n.delay < 0 ? `<span class="tag early">${-n.delay} min early</span>` : '<span class="tag live">on time</span>') : '<span class="tag">timetable</span>';
+  const leaveTxt = cfg.walk ? (leave > 0 ? ` · leave in ${leave} min` : ' · leave now') : '';
+  const rest = all.filter(d => d !== n).slice(0, 4);
+  $('main').innerHTML = `
+    <section class="hero">
+      <div class="badge" aria-label="Line">${esc(n.line)}</div>
+      <div>
+        <div class="big num ${cls}">${m === 0 ? 'Now' : m + '<small>min</small>'}</div>
+        <div class="sub">${esc(n.dir)} · ${hhmm(n.when)}${esc(leaveTxt)}${tag}</div>
+      </div>
+    </section>
+    <ul>${rest.map(d => `<li class="${d.cancelled ? 'cx' : ''}"><span class="badge">${esc(d.line)}</span><span class="dir">${esc(d.dir)}${cfg.quai ? '' : ' · quai ' + esc(d.quai)}</span><span class="t num">${d.cancelled ? 'cancelled' : mins(d) + '<small>min' + (d.live && d.delay ? (d.delay > 0 ? ' +' : ' ') + d.delay : '') + '</small>'}</span></li>`).join('')}</ul>`;
+}
+
+// Settings dialog
+const dlg = $('dlg');
+$('cfg').onclick = () => { $('key').value = cfg.key; $('quai').value = cfg.quai; $('lines').value = cfg.lines.join(', '); $('walk').value = cfg.walk || ''; dlg.showModal(); };
+$('cancel').onclick = () => dlg.close();
+$('form').addEventListener('submit', () => {
+  store.set('key', $('key').value.trim()); store.set('quai', $('quai').value);
+  store.set('lines', $('lines').value); store.set('walk', $('walk').value || '0');
+  loadCfg(); deps = []; lastOk = 0; fetchDeps();
+});
+
+// Keep the screen on (where the browser allows it)
+let lock = null;
+$('awake').onclick = async () => {
+  try {
+    if (lock) { await lock.release(); lock = null; $('awake').textContent = 'Keep screen on'; return; }
+    lock = await navigator.wakeLock.request('screen');
+    $('awake').textContent = 'Screen stays on ✓';
+    lock.addEventListener('release', () => { lock = null; $('awake').textContent = 'Keep screen on'; });
+  } catch { $('awake').textContent = 'Not supported here'; }
+};
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'visible') { fetchDeps(); if ($('awake').textContent.includes('✓') && !lock) try { lock = await navigator.wakeLock.request('screen'); } catch {} }
+});
+$('full').onclick = () => { const el = document.documentElement; (document.fullscreenElement ? document.exitFullscreen() : (el.requestFullscreen || el.webkitRequestFullscreen).call(el))?.catch?.(() => {}); };
+
+fetchDeps();
+setInterval(fetchDeps, REFRESH_MS);
+setInterval(render, 5000);
+if (!cfg.key) $('cfg').click();
+}
+</script>
+</body>
+</html>
