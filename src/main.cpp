@@ -1,102 +1,134 @@
-// Bleuets bus countdown for the LilyGO T-Display S3.
+// Bleuets bus countdown for the Waveshare ESP32-S3-Touch-LCD-3.5.
 // Shows minutes until the next bus at Weimershof/Bleuets quai 1 (live data from the
 // mobiliteit.lu OpenData HAFAS API), whether it is late or early, and when to leave.
 //
 // First start: the screen asks you to join the Wi-Fi "BusDisplay-Setup" with a phone.
 // A page opens where you pick the home Wi-Fi and paste the API key. Settings are kept
-// in flash. Hold the right-hand button (GPIO14) for 3 s to open that page again.
+// in flash. Hold the BOOT button for 3 s to open that page again.
 
 #include <Arduino.h>
+#include <Wire.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
 #include <WiFiManager.h>
 #include <ArduinoJson.h>
-#include <TFT_eSPI.h>
+#include <U8g2lib.h>               // must come before Arduino_GFX so u8g2 fonts are enabled
+#include <Arduino_GFX_Library.h>
 #include <time.h>
 
+// ---- Board pins (from Waveshare's own examples) ---------------------------
+static const int PIN_SPI_MOSI = 1, PIN_SPI_MISO = 2, PIN_SPI_SCLK = 5;
+static const int PIN_LCD_DC = 3, PIN_LCD_BL = 6;
+static const int PIN_I2C_SDA = 8, PIN_I2C_SCL = 7;
+static const int PIN_BTN_BOOT = 0;
+static const uint8_t TCA9554_ADDR = 0x20;   // IO expander, pin 1 = LCD reset
+
 // ---- Fixed settings -------------------------------------------------------
-static const char *STOP_ID   = "300082001";   // Weimershof, Bleuets (HAFAS extId, both quais)
-static const char *TZ_LUX    = "CET-1CEST,M3.5.0,M10.5.0/3";
+static const char *STOP_ID = "300082001";   // Weimershof, Bleuets (HAFAS extId, both quais)
+static const char *TZ_LUX  = "CET-1CEST,M3.5.0,M10.5.0/3";
 static const uint32_t FETCH_EVERY_MS = 30000;
-static const int PIN_POWER_ON = 15;           // must be HIGH for the LCD on battery
-static const int PIN_BL       = 38;
-static const int PIN_BTN_R    = 14;
+static const uint8_t BRIGHTNESS = 200;      // 0-255
 
-// ---- Colours (RGB565) -----------------------------------------------------
-static const uint16_t C_BG    = 0x10A2;  // near black
-static const uint16_t C_PANEL = 0x18E4;
-static const uint16_t C_INK   = 0xF79E;
-static const uint16_t C_DIM   = 0x94B2;
-static const uint16_t C_LINE  = 0xE00F;  // VDL magenta #E2007A
-static const uint16_t C_OK    = 0x3EF0;  // green
-static const uint16_t C_WARN  = 0xFD84;  // amber
-static const uint16_t C_BAD   = 0xFA6B;  // red
-static const uint16_t C_EARLY = 0x7E3F;  // light blue
+// ---- Colours --------------------------------------------------------------
+static const uint16_t C_BG    = RGB565(18, 16, 22);
+static const uint16_t C_PANEL = RGB565(32, 29, 38);
+static const uint16_t C_INK   = RGB565(244, 241, 247);
+static const uint16_t C_DIM   = RGB565(150, 144, 162);
+static const uint16_t C_LINE  = RGB565(226, 0, 122);    // VDL magenta
+static const uint16_t C_OK    = RGB565(61, 220, 132);
+static const uint16_t C_WARN  = RGB565(255, 176, 32);
+static const uint16_t C_BAD   = RGB565(255, 77, 94);
+static const uint16_t C_EARLY = RGB565(124, 196, 255);
 
-TFT_eSPI tft;
-TFT_eSprite spr(&tft);
+// Display: ST7796 on SPI, landscape 480x320, drawn into a PSRAM framebuffer then flushed (no flicker)
+Arduino_DataBus *bus = new Arduino_ESP32SPI(PIN_LCD_DC, GFX_NOT_DEFINED, PIN_SPI_SCLK, PIN_SPI_MOSI, PIN_SPI_MISO);
+Arduino_GFX *panel = new Arduino_ST7796(bus, GFX_NOT_DEFINED, 1 /* landscape */, true /* IPS */, 320, 480);
+Arduino_Canvas *g = new Arduino_Canvas(480, 320, panel);
+static const int W = 480, H = 320;
+
 Preferences prefs;
-
 struct Cfg { String key; int walk; String quai; String lines; } cfg;
 
-struct Dep {
-  String line, dir;
-  time_t when;     // live time if known, else planned
-  int delay;       // minutes, + late, - early
-  bool live, cancelled;
-};
+struct Dep { String line, dir; time_t when; int delay; bool live, cancelled; };
 static Dep deps[16];
 static int nDeps = 0;
 static time_t lastOk = 0;
 static String lastErr = "";
 static uint32_t lastFetch = 0;
 
-// ---------------------------------------------------------------------------
+// ---- Small helpers --------------------------------------------------------
+void tcaWrite(uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(TCA9554_ADDR); Wire.write(reg); Wire.write(val); Wire.endTransmission();
+}
+
+void lcdReset() {
+  tcaWrite(0x03, 0xFD);              // config: pin 1 output, others input
+  tcaWrite(0x01, 0x02); delay(10);   // reset high
+  tcaWrite(0x01, 0x00); delay(10);   // low
+  tcaWrite(0x01, 0x02); delay(200);  // high
+}
+
+enum Align { LEFT, CENTER, RIGHT };
+// Draws text with its baseline at y. Returns the drawn width.
+int text(const String &s, int x, int y, const uint8_t *font, uint16_t col, Align a = LEFT, uint8_t size = 1) {
+  g->setFont(font);
+  g->setTextSize(size);
+  g->setTextColor(col);
+  int16_t x1, y1; uint16_t w, h;
+  g->getTextBounds(s.c_str(), 0, y, &x1, &y1, &w, &h);
+  int sx = a == LEFT ? x : a == CENTER ? x - (int)w / 2 : x - (int)w;
+  g->setCursor(sx, y);
+  g->print(s);
+  g->setTextSize(1);
+  return w;
+}
+
+void pill(const String &s, int x, int y, uint16_t col) {   // y = top
+  g->setFont(u8g2_font_helvB18_tf);
+  int16_t x1, y1; uint16_t w, h;
+  g->getTextBounds(s.c_str(), 0, 0, &x1, &y1, &w, &h);
+  g->fillRoundRect(x, y, w + 28, 38, 19, C_PANEL);
+  text(s, x + 14, y + 27, u8g2_font_helvB18_tf, col);
+}
+
+void message(const String &l1, const String &l2 = "", const String &l3 = "") {
+  g->fillScreen(C_BG);
+  text(l1, 30, 110, u8g2_font_helvB24_tf, C_INK);
+  text(l2, 30, 170, u8g2_font_helvR18_tf, C_DIM);
+  text(l3, 30, 205, u8g2_font_helvR18_tf, C_DIM);
+  g->flush();
+}
+
+// ---- Settings + Wi-Fi -----------------------------------------------------
 void loadCfg() {
   prefs.begin("bus", true);
-  cfg.key   = prefs.getString("key", "");
-  cfg.walk  = prefs.getInt("walk", 2);
-  cfg.quai  = prefs.getString("quai", "1");
-  cfg.lines = prefs.getString("lines", "");
+  cfg.key = prefs.getString("key", ""); cfg.walk = prefs.getInt("walk", 2);
+  cfg.quai = prefs.getString("quai", "1"); cfg.lines = prefs.getString("lines", "");
   prefs.end();
 }
-
 void saveCfg() {
   prefs.begin("bus", false);
-  prefs.putString("key", cfg.key);
-  prefs.putInt("walk", cfg.walk);
-  prefs.putString("quai", cfg.quai);
-  prefs.putString("lines", cfg.lines);
+  prefs.putString("key", cfg.key); prefs.putInt("walk", cfg.walk);
+  prefs.putString("quai", cfg.quai); prefs.putString("lines", cfg.lines);
   prefs.end();
-}
-
-void message(const char *l1, const char *l2 = "", const char *l3 = "") {
-  spr.fillSprite(C_BG);
-  spr.setTextDatum(TL_DATUM);
-  spr.setTextColor(C_INK, C_BG);
-  spr.drawString(l1, 10, 20, 4);
-  spr.setTextColor(C_DIM, C_BG);
-  spr.drawString(l2, 10, 70, 2);
-  spr.drawString(l3, 10, 95, 2);
-  spr.pushSprite(0, 0);
 }
 
 void runPortal(bool force) {
   WiFiManager wm;
   char walkBuf[4]; snprintf(walkBuf, sizeof walkBuf, "%d", cfg.walk);
   WiFiManagerParameter pKey("key", "mobiliteit.lu API key", cfg.key.c_str(), 64);
-  WiFiManagerParameter pWalk("walk", "Walk to stop (minutes)", walkBuf, 3);
+  WiFiManagerParameter pWalk("walk", "Walk to the stop (minutes)", walkBuf, 3);
   WiFiManagerParameter pQuai("quai", "Quai (1, 2, or empty for both)", cfg.quai.c_str(), 2);
-  WiFiManagerParameter pLines("lines", "Only lines, comma separated (empty = all)", cfg.lines.c_str(), 32);
+  WiFiManagerParameter pLines("lines", "Only these lines, comma separated (empty = all)", cfg.lines.c_str(), 32);
   wm.addParameter(&pKey); wm.addParameter(&pWalk); wm.addParameter(&pQuai); wm.addParameter(&pLines);
   bool changed = false;
   wm.setSaveParamsCallback([&]() { changed = true; });
   wm.setSaveConfigCallback([&]() { changed = true; });
   wm.setConfigPortalTimeout(force ? 600 : 0);
   wm.setConnectTimeout(20);
-  message("Wi-Fi setup", "On a phone, join Wi-Fi:", "BusDisplay-Setup  (then follow the page)");
+  message("Wi-Fi setup", "On a phone, join the Wi-Fi", "BusDisplay-Setup  and follow the page");
   bool ok = force ? wm.startConfigPortal("BusDisplay-Setup") : wm.autoConnect("BusDisplay-Setup");
   if (changed) {
     cfg.key = String(pKey.getValue()); cfg.key.trim();
@@ -108,15 +140,14 @@ void runPortal(bool force) {
   if (!ok) ESP.restart();
 }
 
+// ---- Data -----------------------------------------------------------------
 bool lineAllowed(const String &line) {
   if (cfg.lines.length() == 0) return true;
-  String list = "," + cfg.lines + ",";
-  list.replace(" ", "");
+  String list = "," + cfg.lines + ","; list.replace(" ", "");
   return list.indexOf("," + line + ",") >= 0;
 }
 
 time_t parseLocal(const char *date, const char *tm_) {
-  // date "YYYY-MM-DD", time "HH:MM:SS", both Luxembourg local time
   struct tm t = {};
   if (sscanf(date, "%d-%d-%d", &t.tm_year, &t.tm_mon, &t.tm_mday) != 3) return 0;
   if (sscanf(tm_, "%d:%d:%d", &t.tm_hour, &t.tm_min, &t.tm_sec) < 2) return 0;
@@ -129,9 +160,9 @@ void fetchDeps() {
   if (WiFi.status() != WL_CONNECTED) { lastErr = "No Wi-Fi"; WiFi.reconnect(); return; }
 
   WiFiClientSecure client;
-  client.setInsecure();  // public timetable data; no secrets in the response
+  client.setInsecure();  // public timetable data
   HTTPClient http;
-  http.useHTTP10(true);  // no chunked encoding, so we can stream-parse
+  http.useHTTP10(true);  // no chunked encoding, so the JSON can be stream-parsed
   http.setTimeout(10000);
   String url = String("https://cdt.hafas.de/opendata/apiserver/departureBoard?format=json&duration=120&maxJourneys=30&id=")
              + STOP_ID + "&accessId=" + cfg.key;
@@ -150,7 +181,7 @@ void fetchDeps() {
   JsonDocument doc;
   DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
   http.end();
-  if (err) { lastErr = String("JSON ") + err.c_str(); return; }
+  if (err) { lastErr = String("Data error: ") + err.c_str(); return; }
   if (doc["errorCode"].is<const char *>()) { lastErr = doc["errorText"] | "API error"; return; }
 
   int n = 0;
@@ -164,10 +195,8 @@ void fetchDeps() {
     bool live = d["rtTime"].is<const char *>();
     time_t rt = live ? parseLocal(d["rtDate"] | (d["date"] | ""), d["rtTime"] | "") : plan;
     Dep &x = deps[n++];
-    x.line = line;
-    x.dir = d["direction"] | "";
-    x.when = rt;
-    x.live = live;
+    x.line = line; x.dir = d["direction"] | "";
+    x.when = rt; x.live = live;
     x.delay = live ? (int)lround((double)(rt - plan) / 60.0) : 0;
     x.cancelled = (d["cancelled"] | false) || !(d["reachable"] | true);
   }
@@ -176,44 +205,35 @@ void fetchDeps() {
   lastErr = "";
 }
 
-String shortDir(String s) {
+String shortDir(String s) {           // "Kirchberg, Chambre des Métiers" -> "Kirchberg"
   int c = s.indexOf(',');
-  if (c > 0) s = s.substring(0, c);          // "Kirchberg, Chambre des Métiers" -> "Kirchberg"
-  s.replace("\xC3\xA9", "e"); s.replace("\xC3\xA8", "e"); s.replace("\xC3\xA4", "a");  // built-in fonts are ASCII
-  return s;
+  return c > 0 ? s.substring(0, c) : s;
 }
 
-void drawBadge(int cx, int cy, int r, const String &line, int font) {
-  spr.fillSmoothCircle(cx, cy, r, C_LINE, C_BG);
-  spr.setTextDatum(MC_DATUM);
-  spr.setTextColor(TFT_WHITE, C_LINE);
-  spr.drawString(line, cx, cy + 1, font);
-}
-
+// ---- Screen ---------------------------------------------------------------
+//  (12) Kirchberg                                 17:42
+//
+//   7 min                         Leave in 5 min
+//                                 [ 2 min late ]
+//
+//  Next   27 min   47 min
 void render() {
   time_t now = time(nullptr);
   struct tm lt; localtime_r(&now, &lt);
   char clk[6]; strftime(clk, sizeof clk, "%H:%M", &lt);
-
-  spr.fillSprite(C_BG);
-  // header: clock + stale/error indicator
-  spr.setTextDatum(TR_DATUM);
-  spr.setTextColor(C_DIM, C_BG);
-  spr.drawString(clk, 312, 6, 4);
   bool stale = lastOk == 0 || now - lastOk > 120;
-  spr.fillCircle(220, 17, 5, stale || lastErr.length() ? C_BAD : C_OK);
+
+  g->fillScreen(C_BG);
+  text(clk, W - 24, 46, u8g2_font_helvB24_tf, C_DIM, RIGHT);
 
   if (lastOk == 0) {
-    spr.setTextDatum(TL_DATUM);
-    spr.setTextColor(C_INK, C_BG);
-    spr.drawString(lastErr.length() ? "Can't load buses" : "Loading buses...", 10, 60, 4);
-    spr.setTextColor(C_DIM, C_BG);
-    spr.drawString(lastErr, 10, 100, 2);
-    spr.pushSprite(0, 0);
+    text(lastErr.length() ? "Can't load buses" : "Loading buses...", 30, 150, u8g2_font_helvB24_tf, C_INK);
+    text(lastErr, 30, 195, u8g2_font_helvR18_tf, C_DIM);
+    g->flush();
     return;
   }
 
-  // Next bus she can still catch, and an earlier one she'd miss.
+  // The next bus she can still catch, and an earlier one that's too close to catch.
   int idx = -1, missed = -1;
   for (int i = 0; i < nDeps; i++) {
     if (deps[i].cancelled) continue;
@@ -223,11 +243,8 @@ void render() {
     idx = i; break;
   }
   if (idx < 0) {
-    spr.setTextDatum(TL_DATUM);
-    spr.setTextColor(C_INK, C_BG);
-    spr.drawString("No bus in the", 10, 50, 4);
-    spr.drawString("next 2 hours", 10, 80, 4);
-    spr.pushSprite(0, 0);
+    text("No bus in the next 2 hours", 30, 170, u8g2_font_helvB24_tf, C_INK);
+    g->flush();
     return;
   }
   const Dep &d = deps[idx];
@@ -235,69 +252,64 @@ void render() {
   int leave = mins - cfg.walk;
   uint16_t col = leave <= 0 ? C_BAD : leave <= 3 ? C_WARN : C_OK;
 
-  drawBadge(20, 18, 15, d.line, 4);
-  spr.setTextDatum(ML_DATUM);
-  spr.setTextColor(C_INK, C_BG);
-  spr.drawString(shortDir(d.dir), 42, 18, 4);
+  // header: line badge + direction
+  g->fillCircle(46, 36, 24, C_LINE);
+  text(d.line, 46, 46, u8g2_font_helvB24_tf, C_INK, CENTER);
+  text(shortDir(d.dir), 84, 46, u8g2_font_helvB24_tf, C_INK);
 
-  // big minutes (7-segment font, doubled)
-  spr.setTextDatum(TL_DATUM);
-  spr.setTextColor(col, C_BG);
-  spr.setTextSize(2);
-  char num[4]; snprintf(num, sizeof num, "%d", min(mins, 99));
-  int w = spr.textWidth(num, 7);
-  spr.drawString(num, 8, 40, 7);
-  spr.setTextSize(1);
-  spr.setTextColor(C_INK, C_BG);
-  spr.drawString("min", 14 + w, 112, 4);
+  // big countdown (92 px digits, doubled)
+  String num = String(min(mins, 99));
+  int w = text(num, 24, 252, u8g2_font_logisoso92_tn, col, LEFT, 2);
+  text("min", 24 + w + 10, 252, u8g2_font_helvB24_tf, C_DIM);
 
-  // right column: leave time + punctuality
-  int x = max(14 + w + 4, 190);
-  spr.setTextDatum(TL_DATUM);
-  spr.setTextColor(col, C_BG);
-  if (leave <= 0) spr.drawString("Leave now", x, 48, 4);
-  else { spr.drawString("Leave in", x, 44, 4); spr.drawString(String(leave) + " min", x, 72, 4); }
-
+  // right column: when to leave + punctuality
+  int x = 312;
+  if (leave <= 0) {
+    text("Leave", x, 150, u8g2_font_helvB24_tf, col);
+    text("now", x, 186, u8g2_font_helvB24_tf, col);
+  } else {
+    text("Leave in", x, 150, u8g2_font_helvB24_tf, col);
+    text(String(leave) + " min", x, 186, u8g2_font_helvB24_tf, col);
+  }
   String tag; uint16_t tcol;
   if (!d.live) { tag = "timetable"; tcol = C_DIM; }
   else if (d.delay > 0) { tag = String(d.delay) + " min late"; tcol = C_WARN; }
   else if (d.delay < 0) { tag = String(-d.delay) + " min early"; tcol = C_EARLY; }
   else { tag = "on time"; tcol = C_OK; }
-  spr.setTextColor(tcol, C_BG);
-  spr.drawString(tag, x, 108, 2);
+  pill(tag, x, 210, tcol);
 
-  // footer: following buses
-  spr.fillRect(0, 142, 320, 28, C_PANEL);
-  spr.setTextDatum(ML_DATUM);
-  spr.setTextColor(C_DIM, C_PANEL);
-  String foot = "";
-  if (missed >= 0) foot += "Too late for " + String(max(0L, (long)(deps[missed].when - now) / 60)) + " min.  ";
-  foot += "Then:";
-  int shown = 0;
-  for (int i = idx + 1; i < nDeps && shown < 3; i++) {
-    if (deps[i].cancelled) continue;
-    foot += "  " + String((long)(deps[i].when - now) / 60) + "'";
-    if (deps[i].live && deps[i].delay) foot += (deps[i].delay > 0 ? "+" : "") + String(deps[i].delay);
-    shown++;
+  // footer: the following buses, or a warning when the data is old
+  g->drawFastHLine(24, 272, W - 48, C_PANEL);
+  if (stale) {
+    text("No fresh data for " + String((now - lastOk) / 60) + " min", 24, 305, u8g2_font_helvR18_tf, C_BAD);
+  } else {
+    String foot = missed >= 0 ? "Too late for the one in " + String(max(0L, (long)(deps[missed].when - now) / 60)) + " min.   Then " : "Then ";
+    int shown = 0;
+    for (int i = idx + 1; i < nDeps && shown < 3; i++) {
+      if (deps[i].cancelled) continue;
+      foot += (shown ? "  ·  " : "") + String((long)(deps[i].when - now) / 60) + " min";
+      shown++;
+    }
+    if (!shown) foot = missed >= 0 ? "Too late for the one in " + String(max(0L, (long)(deps[missed].when - now) / 60)) + " min" : "";
+    text(foot, 24, 305, u8g2_font_helvR18_tf, C_DIM);
   }
-  if (stale) foot = "No fresh data - last update " + String((now - lastOk) / 60) + " min ago";
-  spr.drawString(foot, 8, 156, 2);
-
-  spr.pushSprite(0, 0);
+  g->flush();
 }
 
 // ---------------------------------------------------------------------------
 void setup() {
-  pinMode(PIN_POWER_ON, OUTPUT); digitalWrite(PIN_POWER_ON, HIGH);
-  pinMode(PIN_BTN_R, INPUT_PULLUP);
   Serial.begin(115200);
+  pinMode(PIN_BTN_BOOT, INPUT_PULLUP);
+  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
+  lcdReset();
 
-  tft.init();
-  tft.setRotation(1);           // landscape, USB-C on the left (use 3 to flip)
-  tft.fillScreen(C_BG);
-  pinMode(PIN_BL, OUTPUT); digitalWrite(PIN_BL, HIGH);
-  spr.setColorDepth(16);
-  spr.createSprite(320, 170);
+  if (!g->begin()) Serial.println("Display init failed");
+  g->setUTF8Print(true);
+  g->setTextWrap(false);
+  g->fillScreen(C_BG);
+  g->flush();
+  pinMode(PIN_LCD_BL, OUTPUT);
+  analogWrite(PIN_LCD_BL, BRIGHTNESS);
 
   loadCfg();
   WiFi.mode(WIFI_STA);
@@ -312,7 +324,7 @@ void setup() {
 
 void loop() {
   static uint32_t lastDraw = 0, pressedAt = 0;
-  if (digitalRead(PIN_BTN_R) == LOW) {
+  if (digitalRead(PIN_BTN_BOOT) == LOW) {
     if (!pressedAt) pressedAt = millis();
     else if (millis() - pressedAt > 3000) { runPortal(true); pressedAt = 0; fetchDeps(); }
   } else pressedAt = 0;

@@ -14,11 +14,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: pip install platformio esptool
+      - run: pip install platformio "esptool<5"
       - run: pio run
       - name: Merge into one flashable image
         run: |
-          B=.pio/build/tdisplay-s3
+          B=.pio/build/waveshare-s3-lcd35
           BOOT=$(ls ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin)
           mkdir -p site
           esptool.py --chip esp32s3 merge_bin -o site/firmware.bin --flash_mode dio --flash_size 16MB \
