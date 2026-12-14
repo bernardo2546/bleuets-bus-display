@@ -107,13 +107,13 @@ void message(const String &l1, const String &l2 = "", const String &l3 = "") {
 void loadCfg() {
   prefs.begin("bus", true);
   cfg.key = prefs.getString("key", ""); cfg.walk = prefs.getInt("walk", 2);
-  cfg.quai = ""; cfg.lines = prefs.getString("lines", "12");
+  cfg.quai = ""; cfg.lines = "12";
   prefs.end();
 }
 void saveCfg() {
   prefs.begin("bus", false);
   prefs.putString("key", cfg.key); prefs.putInt("walk", cfg.walk);
-  prefs.putString("lines", cfg.lines);
+ 
   prefs.end();
 }
 
@@ -122,8 +122,7 @@ void runPortal(bool force) {
   char walkBuf[4]; snprintf(walkBuf, sizeof walkBuf, "%d", cfg.walk);
   WiFiManagerParameter pKey("key", "mobiliteit.lu API key", cfg.key.c_str(), 64);
   WiFiManagerParameter pWalk("walk", "Walk to the stop (minutes)", walkBuf, 3);
-  WiFiManagerParameter pLines("lines", "Only these lines, comma separated (empty = all)", cfg.lines.c_str(), 32);
-  wm.addParameter(&pKey); wm.addParameter(&pWalk); wm.addParameter(&pLines);
+  wm.addParameter(&pKey); wm.addParameter(&pWalk);
   bool changed = false;
   wm.setSaveParamsCallback([&]() { changed = true; });
   wm.setSaveConfigCallback([&]() { changed = true; });
@@ -134,7 +133,6 @@ void runPortal(bool force) {
   if (changed) {
     cfg.key = String(pKey.getValue()); cfg.key.trim();
     cfg.walk = constrain(atoi(pWalk.getValue()), 0, 30);
-    cfg.lines = String(pLines.getValue()); cfg.lines.trim();
     saveCfg();
   }
   if (!ok) ESP.restart();

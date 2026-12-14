@@ -31,7 +31,7 @@ A small screen by the front door that shows how many minutes until the next bus 
 ## Setup
 
 1. Open the installer page in Chrome or Edge on a computer, plug the board in, and press **Install**.
-2. The screen says *Wi-Fi setup*. On a phone, join the Wi-Fi network **BusDisplay-Setup**. Choose your home Wi-Fi, then paste the **mobiliteit.lu API key**. The walk time (2), quai (1) and lines (empty means all) are already filled in. Press Save.
+2. The screen says *Wi-Fi setup*. On a phone, join the Wi-Fi network **BusDisplay-Setup**. Choose your home Wi-Fi, then paste the **mobiliteit.lu API key**. The walk time is already set to 2 minutes. Press Save.
 3. Plug the board into a charger by the door.
 
 To change settings later, hold **BOOT** for 3 seconds.

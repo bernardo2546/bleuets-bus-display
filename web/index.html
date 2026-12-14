@@ -86,8 +86,6 @@ dialog p{margin:0 0 8px}
     <p style="color:var(--dim);font-size:14px">Saved on this device only.</p>
     <label for="key">mobiliteit.lu API key</label>
     <input id="key" autocomplete="off" spellcheck="false" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
-    <label for="lines">Only these lines (comma separated, empty = all)</label>
-    <input id="lines" placeholder="e.g. 12">
     <label for="walk">Minutes she needs to walk to the stop</label>
     <input id="walk" type="number" min="0" max="30" inputmode="numeric">
     <div class="btns" style="margin-top:20px;justify-content:flex-end">
@@ -116,7 +114,7 @@ if (hk) { store.set('key', hk.trim()); history.replaceState(null, '', location.p
 let cfg = {};
 const loadCfg = () => cfg = {
   key: store.get('key', ''),
-  lines: store.get('lines', '12').split(',').map(s => s.trim()).filter(Boolean),
+  lines: ['12'],
   walk: Math.max(0, parseInt(store.get('walk', '2'), 10) || 0)
 };
 loadCfg();
@@ -176,10 +174,10 @@ function render() {
 
 // Settings dialog
 const dlg = $('dlg');
-$('cfg').onclick = () => { $('key').value = cfg.key; $('lines').value = cfg.lines.join(', '); $('walk').value = cfg.walk || ''; dlg.showModal(); };
+$('cfg').onclick = () => { $('key').value = cfg.key; $('walk').value = cfg.walk || ''; dlg.showModal(); };
 $('cancel').onclick = () => dlg.close();
 $('form').addEventListener('submit', () => {
-  store.set('key', $('key').value.trim()); store.set('lines', $('lines').value); store.set('walk', $('walk').value || '0');
+  store.set('key', $('key').value.trim()); store.set('walk', $('walk').value || '0');
   loadCfg(); deps = []; lastOk = 0; fetchDeps();
 });
 
